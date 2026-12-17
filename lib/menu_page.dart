@@ -6,6 +6,7 @@ import 'entregas_page.dart';
 import 'financeiro_page.dart';
 import 'relatorios_page.dart';
 import 'configuracoes_page.dart';
+import 'contas_do_mes_page.dart';
 import 'perfil_page.dart';
 import 'entrega_em_massa_page.dart';
 import 'leitor_rota_page.dart';
@@ -231,7 +232,8 @@ class _MenuPageState extends State<MenuPage> {
             _itemMenu(
               icon: Icons.alt_route,
               titulo: 'Rota do Circuit',
-              subtitulo: 'Ler a rota de outro app e achar a parada de cada pacote',
+              subtitulo:
+                  'Ler a rota de outro app e achar a parada de cada pacote',
               cor: 4,
               onTap: () {
                 Navigator.push(
@@ -261,6 +263,18 @@ class _MenuPageState extends State<MenuPage> {
                 Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const FinanceiroPage()),
+                );
+              },
+            ),
+            _itemMenu(
+              icon: Icons.receipt_long,
+              titulo: 'Contas do mês',
+              subtitulo: 'Minhas contas, o que entra e quanto sobra',
+              cor: 2,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ContasDoMesPage()),
                 );
               },
             ),
