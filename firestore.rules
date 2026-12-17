@@ -100,6 +100,17 @@ service cloud.firestore {
       allow delete: if admin() || (ativo() && resource.data.motoristaId == request.auth.uid);
     }
 
+    // Contas do mês (orçamento pessoal do motorista: contas a pagar e
+    // outras rendas). Só o próprio motorista lê e mexe — nem o admin vê,
+    // porque é a vida financeira pessoal de cada um.
+    match /contas/{id} {
+      allow read: if ativo() && resource.data.motoristaId == request.auth.uid;
+      allow create: if ativo() && request.resource.data.motoristaId == request.auth.uid;
+      allow update: if ativo() && resource.data.motoristaId == request.auth.uid
+                    && request.resource.data.motoristaId == request.auth.uid;
+      allow delete: if ativo() && resource.data.motoristaId == request.auth.uid;
+    }
+
     // Doc público (leitura por qualquer um, autenticado ou não) porque o
     // app precisa checar o modo de manutenção antes mesmo do login.
     match /configuracoes/app {
