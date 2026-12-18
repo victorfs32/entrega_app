@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_theme.dart';
 import 'services/contas_service.dart';
 import 'services/lancamentos_service.dart';
+import 'utils/quinzena.dart' as quinzena;
 
 /// Contas do mês: o que entra (ganho das entregas + outras rendas) menos as
 /// contas a pagar, pra ver quanto sobra ou falta no mês.
@@ -184,12 +185,11 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
     final entradas = doMes.where((c) => !c.ehSaida).toList()
       ..sort((a, b) => (a.dia ?? 99).compareTo(b.dia ?? 99));
 
-    final resumoEntregas = LancamentosService.somar(
-      lancamentos,
-      inicio: _mes,
-      fim: DateTime(_mes.year, _mes.month + 1, 0),
-    );
-    final ganhoEntregas = _contarEntregas ? resumoEntregas.ganho : 0.0;
+    // O ganho das entregas é pago por quinzena: o mês conta as suas duas
+    // (dia 1 a 15 e dia 16 ao fim), cada uma com o que já foi lançado.
+    final quinzenas = _quinzenasDoMes(lancamentos);
+    final ganhoQuinzenas = quinzenas.fold<double>(0, (s, q) => s + q.ganho);
+    final ganhoEntregas = _contarEntregas ? ganhoQuinzenas : 0.0;
 
     final entra =
         ganhoEntregas + entradas.fold<double>(0, (s, c) => s + c.valor);
@@ -348,12 +348,26 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
                 value: _contarEntregas,
                 onChanged: _setContarEntregas,
                 secondary: Icon(Icons.local_shipping, color: colors.primary),
-                title: const Text('Ganho das entregas'),
+                title: Text('Quinzenas de ${_soMes(_mes)}'),
                 subtitle: Text(
-                  '${resumoEntregas.totalPacotes} pacotes lançados em ${_soMes(_mes)} · '
-                  '${_dinheiro(resumoEntregas.ganho)}',
+                  '${_dinheiro(ganhoQuinzenas)} das entregas lançadas',
                 ),
               ),
+              for (final q in quinzenas)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.only(left: 72, right: 16),
+                  title: Text(q.nome),
+                  subtitle: Text(
+                    '${q.pacotes} pacotes · '
+                    '${q.jaCaiu ? 'caiu' : 'cai'} por volta de ${DateFormat('dd/MM').format(q.pagamento)}'
+                    '${q.aberta ? ' · quinzena ainda aberta, o valor vai subir' : ''}',
+                  ),
+                  trailing: Text(
+                    _dinheiro(q.ganho),
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
               for (final c in entradas) ...[
                 const Divider(height: 1),
                 _LinhaConta(
@@ -431,6 +445,35 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
     );
   }
 
+  /// As duas quinzenas do mês selecionado, com o ganho lançado em cada uma
+  /// e a data prevista do pagamento.
+  List<_QuinzenaPaga> _quinzenasDoMes(List<Lancamento> lancamentos) {
+    final hoje = DateTime.now();
+    final lista = <_QuinzenaPaga>[];
+    for (final inicio in [
+      DateTime(_mes.year, _mes.month, 1),
+      DateTime(_mes.year, _mes.month, 16),
+    ]) {
+      final fim = quinzena.fimDaQuinzena(inicio);
+      final pagamento = quinzena.previsaoPagamento(fim);
+      final r = LancamentosService.somar(lancamentos, inicio: inicio, fim: fim);
+      lista.add(
+        _QuinzenaPaga(
+          nome:
+              '${inicio.day == 1 ? '1ª' : '2ª'} quinzena de ${_soMes(inicio)}',
+          pacotes: r.totalPacotes,
+          ganho: r.ganho,
+          pagamento: pagamento,
+          jaCaiu: !pagamento.isAfter(DateTime(hoje.year, hoje.month, hoje.day)),
+          aberta:
+              !hoje.isAfter(fim.add(const Duration(days: 1))) &&
+              !hoje.isBefore(inicio),
+        ),
+      );
+    }
+    return lista;
+  }
+
   String _prazo(ContaMes c, bool ehMesAtual, DateTime hoje) {
     final dia = c.dia;
     if (dia == null) return '';
@@ -452,7 +495,7 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
     final d = <String>[];
     if (entra == 0 && contas > 0) {
       d.add(
-        'Anote o que entra no mês (ou ligue o ganho das entregas) para ver se as contas cabem.',
+        'Anote o que entra no mês (ou ligue as quinzenas) para ver se as contas cabem.',
       );
     }
     if (saldo < 0) {
@@ -490,6 +533,26 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
     }
     return d;
   }
+}
+
+class _QuinzenaPaga {
+  final String nome;
+  final int pacotes;
+  final double ganho;
+  final DateTime pagamento;
+  final bool jaCaiu;
+
+  /// Ainda dentro da quinzena: os lançamentos dos próximos dias somam.
+  final bool aberta;
+
+  const _QuinzenaPaga({
+    required this.nome,
+    required this.pacotes,
+    required this.ganho,
+    required this.pagamento,
+    required this.jaCaiu,
+    required this.aberta,
+  });
 }
 
 class _CartaoSaldo extends StatelessWidget {
