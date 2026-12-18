@@ -892,7 +892,48 @@ class _FormularioContaState extends State<_FormularioConta> {
         ? ''
         : widget.conta!.valor.toStringAsFixed(2).replaceAll('.', ','),
   );
-  late final _dia = TextEditingController(text: widget.conta?.dia?.toString());
+  late int? _diaSel = widget.conta?.dia;
+  late final _dia = TextEditingController(text: _textoDia(_diaSel));
+
+  (int, int) get _anoMes {
+    final p = widget.mes.split('-');
+    return (int.parse(p[0]), int.parse(p[1]));
+  }
+
+  String _textoDia(int? dia) {
+    if (dia == null) return '';
+    final (_, mes) = _anoMes;
+    return '${dia.toString().padLeft(2, '0')}/${mes.toString().padLeft(2, '0')}';
+  }
+
+  /// Calendário do mês da conta; guarda só o dia (a conta é mensal).
+  Future<void> _escolherDia() async {
+    FocusScope.of(context).unfocus();
+    final (ano, mes) = _anoMes;
+    final primeiro = DateTime(ano, mes);
+    final ultimo = DateTime(ano, mes + 1, 0);
+    final hoje = DateTime.now();
+    final inicial = _diaSel != null
+        ? DateTime(ano, mes, _diaSel!.clamp(1, ultimo.day))
+        : (hoje.year == ano && hoje.month == mes ? hoje : primeiro);
+    final data = await showDatePicker(
+      context: context,
+      initialDate: inicial,
+      firstDate: primeiro,
+      lastDate: ultimo,
+      helpText: _tipo == 'saida'
+          ? 'Dia do vencimento'
+          : 'Dia que o dinheiro cai',
+      cancelText: 'Cancelar',
+      confirmText: 'OK',
+    );
+    if (data == null || !mounted) return;
+    setState(() {
+      _diaSel = data.day;
+      _dia.text = _textoDia(data.day);
+    });
+  }
+
   late String _categoria = widget.conta?.categoria ?? _categorias.first;
   late bool _fixa = widget.conta?.fixa ?? true;
 
@@ -919,7 +960,7 @@ class _FormularioContaState extends State<_FormularioConta> {
 
   void _salvar() {
     if (!_form.currentState!.validate()) return;
-    final dia = int.tryParse(_dia.text.trim());
+    final dia = _diaSel;
     Navigator.pop(
       context,
       ContaMes(
@@ -1020,20 +1061,22 @@ class _FormularioContaState extends State<_FormularioConta> {
                     flex: 2,
                     child: TextFormField(
                       controller: _dia,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly,
-                        LengthLimitingTextInputFormatter(2),
-                      ],
+                      readOnly: true,
+                      onTap: _escolherDia,
                       decoration: InputDecoration(
                         labelText: saida ? 'Vence dia' : 'Cai dia',
                         border: const OutlineInputBorder(),
+                        suffixIcon: _diaSel == null
+                            ? const Icon(Icons.calendar_month)
+                            : IconButton(
+                                tooltip: 'Tirar o dia',
+                                icon: const Icon(Icons.close),
+                                onPressed: () => setState(() {
+                                  _diaSel = null;
+                                  _dia.clear();
+                                }),
+                              ),
                       ),
-                      validator: (v) {
-                        if ((v ?? '').isEmpty) return null;
-                        final d = int.tryParse(v!);
-                        return d == null || d < 1 || d > 31 ? '1 a 31' : null;
-                      },
                     ),
                   ),
                 ],
