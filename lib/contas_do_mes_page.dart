@@ -18,6 +18,16 @@ class ContasDoMesPage extends StatefulWidget {
 
 const _chaveContarEntregas = 'contas_contar_ganho_entregas';
 
+/// Aceita "1.234,56", "1234,56", "1234.56" e "1.100".
+double? lerValorEmReais(String texto) {
+  var s = texto.replaceAll(RegExp(r'[R$\s]'), '');
+  if (s.contains(',') || RegExp(r'^\d{1,3}(\.\d{3})+$').hasMatch(s)) {
+    s = s.replaceAll('.', '').replaceAll(',', '.');
+  }
+  final v = double.tryParse(s);
+  return v != null && v > 0 ? v : null;
+}
+
 final _brl = NumberFormat.currency(locale: 'pt_BR', symbol: r'R$');
 String _dinheiro(double v) => _brl.format(v);
 
@@ -182,12 +192,16 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
         if (a.pago != b.pago) return a.pago ? 1 : -1;
         return (a.dia ?? 99).compareTo(b.dia ?? 99);
       });
-    final entradas = doMes.where((c) => !c.ehSaida).toList()
+    final entradas = doMes.where((c) => c.tipo == 'entrada').toList()
       ..sort((a, b) => (a.dia ?? 99).compareTo(b.dia ?? 99));
 
     // O ganho das entregas é pago por quinzena: o mês conta as suas duas
     // (dia 1 a 15 e dia 16 ao fim), cada uma com o que já foi lançado.
-    final quinzenas = _quinzenasDoMes(lancamentos);
+    final confirmadas = {
+      for (final c in doMes.where((c) => c.tipo == 'quinzena'))
+        if (c.dia != null) c.dia!: c.valor,
+    };
+    final quinzenas = _quinzenasDoMes(lancamentos, confirmadas);
     final ganhoQuinzenas = quinzenas.fold<double>(0, (s, q) => s + q.ganho);
     final ganhoEntregas = _contarEntregas ? ganhoQuinzenas : 0.0;
 
@@ -356,16 +370,36 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
               for (final q in quinzenas)
                 ListTile(
                   dense: true,
-                  contentPadding: const EdgeInsets.only(left: 72, right: 16),
+                  onTap: () => _confirmarQuinzena(q),
+                  contentPadding: const EdgeInsets.only(left: 72, right: 4),
                   title: Text(q.nome),
                   subtitle: Text(
-                    '${q.pacotes} pacotes · '
-                    '${q.jaCaiu ? 'caiu' : 'cai'} por volta de ${DateFormat('dd/MM').format(q.pagamento)}'
-                    '${q.aberta ? ' · quinzena ainda aberta, o valor vai subir' : ''}',
+                    q.confirmado != null
+                        ? 'Valor confirmado pelo chefe · '
+                              'o app tinha calculado ${_dinheiro(q.calculado)}'
+                        : '${q.pacotes} pacotes · '
+                              '${q.jaCaiu ? 'caiu' : 'cai'} por volta de ${DateFormat('dd/MM').format(q.pagamento)}'
+                              '${q.aberta ? ' · quinzena ainda aberta, o valor vai subir' : ''}'
+                              ' · toque para pôr o valor do chefe',
                   ),
-                  trailing: Text(
-                    _dinheiro(q.ganho),
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (q.confirmado != null)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Icon(
+                            Icons.verified,
+                            size: 18,
+                            color: context.semanticColors.success,
+                          ),
+                        ),
+                      Text(
+                        _dinheiro(q.ganho),
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      const Icon(Icons.edit_outlined, size: 18),
+                    ],
                   ),
                 ),
               for (final c in entradas) ...[
@@ -447,7 +481,10 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
 
   /// As duas quinzenas do mês selecionado, com o ganho lançado em cada uma
   /// e a data prevista do pagamento.
-  List<_QuinzenaPaga> _quinzenasDoMes(List<Lancamento> lancamentos) {
+  List<_QuinzenaPaga> _quinzenasDoMes(
+    List<Lancamento> lancamentos,
+    Map<int, double> confirmadas,
+  ) {
     final hoje = DateTime.now();
     final lista = <_QuinzenaPaga>[];
     for (final inicio in [
@@ -461,8 +498,10 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
         _QuinzenaPaga(
           nome:
               '${inicio.day == 1 ? '1ª' : '2ª'} quinzena de ${_soMes(inicio)}',
+          diaInicio: inicio.day,
           pacotes: r.totalPacotes,
-          ganho: r.ganho,
+          calculado: r.ganho,
+          confirmado: confirmadas[inicio.day],
           pagamento: pagamento,
           jaCaiu: !pagamento.isAfter(DateTime(hoje.year, hoje.month, hoje.day)),
           aberta:
@@ -472,6 +511,79 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
       );
     }
     return lista;
+  }
+
+  /// Anota (ou tira) o valor da quinzena que o chefe mandou no fechamento.
+  Future<void> _confirmarQuinzena(_QuinzenaPaga q) async {
+    final campo = TextEditingController(
+      text: q.confirmado == null
+          ? ''
+          : q.confirmado!.toStringAsFixed(2).replaceAll('.', ','),
+    );
+    final acao = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(q.nome),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'O app calculou ${_dinheiro(q.calculado)} pelos '
+              '${q.pacotes} pacotes lançados. Se o seu chefe passou outro '
+              'valor, coloque aqui.',
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: campo,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Valor que o chefe passou',
+                prefixText: r'R$ ',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          if (q.confirmado != null)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'desfazer'),
+              child: const Text('Usar o calculado'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'salvar'),
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+    final texto = campo.text;
+    campo.dispose();
+    if (acao == null || !mounted) return;
+    try {
+      if (acao == 'desfazer') {
+        await ContasService.desfazerQuinzena(_chaveMes, q.diaInicio);
+        if (mounted) _aviso('Voltou a usar o valor calculado.');
+        return;
+      }
+      final valor = lerValorEmReais(texto);
+      if (valor == null) {
+        _aviso('Valor inválido. Ex.: 1500 ou 1.500,00');
+        return;
+      }
+      await ContasService.confirmarQuinzena(_chaveMes, q.diaInicio, valor);
+      if (mounted) _aviso('${q.nome}: ${_dinheiro(valor)} confirmado.');
+    } catch (e) {
+      if (mounted) _aviso('Não deu pra salvar: $e');
+    }
   }
 
   String _prazo(ContaMes c, bool ehMesAtual, DateTime hoje) {
@@ -537,8 +649,16 @@ class _ContasDoMesPageState extends State<ContasDoMesPage> {
 
 class _QuinzenaPaga {
   final String nome;
+  final int diaInicio;
   final int pacotes;
-  final double ganho;
+
+  /// Soma dos lançamentos da quinzena.
+  final double calculado;
+
+  /// Valor que o chefe passou no fechamento, quando o motorista anotou.
+  final double? confirmado;
+
+  double get ganho => confirmado ?? calculado;
   final DateTime pagamento;
   final bool jaCaiu;
 
@@ -547,8 +667,10 @@ class _QuinzenaPaga {
 
   const _QuinzenaPaga({
     required this.nome,
+    required this.diaInicio,
     required this.pacotes,
-    required this.ganho,
+    required this.calculado,
+    this.confirmado,
     required this.pagamento,
     required this.jaCaiu,
     required this.aberta,
@@ -1010,15 +1132,7 @@ class _FormularioContaState extends State<_FormularioConta> {
     super.dispose();
   }
 
-  /// Aceita "1.234,56", "1234,56", "1234.56" e "1.100".
-  static double? lerValor(String texto) {
-    var s = texto.replaceAll(RegExp(r'[R$\s]'), '');
-    if (s.contains(',') || RegExp(r'^\d{1,3}(\.\d{3})+$').hasMatch(s)) {
-      s = s.replaceAll('.', '').replaceAll(',', '.');
-    }
-    final v = double.tryParse(s);
-    return v != null && v > 0 ? v : null;
-  }
+  static double? lerValor(String texto) => lerValorEmReais(texto);
 
   void _salvar() {
     if (!_form.currentState!.validate()) return;

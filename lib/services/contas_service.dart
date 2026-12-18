@@ -12,7 +12,9 @@ class ContaMes {
   /// Mês no formato yyyy-MM.
   final String mes;
 
-  /// 'saida' (conta a pagar) ou 'entrada'.
+  /// 'saida' (conta a pagar), 'entrada', ou 'quinzena': o valor da
+  /// quinzena confirmado pelo chefe no fechamento ([dia] 1 = 1ª quinzena,
+  /// 16 = 2ª), que substitui o valor calculado pelos lançamentos.
   final String tipo;
   final String descricao;
   final double valor;
@@ -56,7 +58,9 @@ class ContaMes {
     return ContaMes(
       id: id,
       mes: (d['mes'] ?? '').toString(),
-      tipo: d['tipo'] == 'entrada' ? 'entrada' : 'saida',
+      tipo: const ['entrada', 'quinzena'].contains(d['tipo'])
+          ? d['tipo'] as String
+          : 'saida',
       descricao: (d['descricao'] ?? '').toString(),
       valor: (d['valor'] as num?)?.toDouble() ?? 0,
       categoria: (d['categoria'] ?? 'Outros').toString(),
@@ -149,6 +153,42 @@ class ContasService {
       'pago': pago,
       'atualizadoEm': Timestamp.now(),
     });
+  }
+
+  /// Id fixo do valor confirmado de uma quinzena — um por quinzena, então
+  /// confirmar de novo só troca o valor.
+  static String? idQuinzena(String mes, int diaInicio) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return null;
+    return '${uid}_quinzena_${mes}_${diaInicio == 1 ? 1 : 2}';
+  }
+
+  /// Guarda o valor que o chefe passou para a quinzena que começa em
+  /// [diaInicio] (1 ou 16) do [mes] (yyyy-MM).
+  static Future<void> confirmarQuinzena(
+    String mes,
+    int diaInicio,
+    double valor,
+  ) async {
+    final id = idQuinzena(mes, diaInicio);
+    if (id == null) throw Exception('Faça login novamente.');
+    await salvar(
+      ContaMes(
+        id: id,
+        mes: mes,
+        tipo: 'quinzena',
+        descricao: 'Quinzena confirmada',
+        valor: valor,
+        categoria: 'Quinzena',
+        dia: diaInicio,
+      ),
+    );
+  }
+
+  /// Volta a usar o valor calculado pelos lançamentos.
+  static Future<void> desfazerQuinzena(String mes, int diaInicio) async {
+    final id = idQuinzena(mes, diaInicio);
+    if (id != null) await apagar(id);
   }
 
   static Future<void> apagar(String id) async {
