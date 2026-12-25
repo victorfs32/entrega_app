@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'registrar_entrega_page.dart';
-import 'services/entrega_status_service.dart';
+import 'services/entregas_service.dart';
 import 'utils/codigo_rastreio.dart';
 
 class ScannerPage extends StatefulWidget {
@@ -67,7 +67,7 @@ class _ScannerPageState extends State<ScannerPage> {
 
     if (!mounted) return;
 
-    final jaEntregue = await EntregaStatusService.jaEntregue(codigoLido);
+    final jaEntregue = await EntregasService.jaEntregue(codigoLido);
 
     if (jaEntregue) {
       if (!mounted) return;

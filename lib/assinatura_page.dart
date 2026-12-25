@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'services/dados.dart';
 
 class AssinaturaPage extends StatefulWidget {
   final String motoristaId;
@@ -34,7 +35,7 @@ class _AssinaturaPageState extends State<AssinaturaPage> {
   Uint8List? qrCodeBytes;
   num valor = 10;
 
-  StreamSubscription<DocumentSnapshot>? _assinaturaSubscription;
+  StreamSubscription<Map<String, dynamic>?>? _assinaturaSubscription;
 
   @override
   void initState() {
@@ -49,16 +50,12 @@ class _AssinaturaPageState extends State<AssinaturaPage> {
     super.dispose();
   }
 
-  // Fica ouvindo o proprio documento do motorista: quando o webhook do
+  // Fica ouvindo o próprio perfil do motorista: quando o webhook do
   // Mercado Pago confirma o Pix e grava pagoAte no futuro, fecha a tela
   // sozinha em vez de deixar o motorista preso em "Aguardando confirmação".
   void _ouvirConfirmacaoPagamento() {
-    _assinaturaSubscription = FirebaseFirestore.instance
-        .collection('motoristas')
-        .doc(widget.motoristaId)
-        .snapshots()
-        .listen((snap) {
-      final pagoAte = (snap.data()?['pagoAte'] as Timestamp?)?.toDate();
+    _assinaturaSubscription = Dados.instance.ouvirPerfil().listen((perfil) {
+      final pagoAte = Dados.data(perfil?['pagoAte']);
       if (pagoAte != null && pagoAte.isAfter(DateTime.now())) {
         if (!mounted) return;
         Navigator.of(context).pop(true);

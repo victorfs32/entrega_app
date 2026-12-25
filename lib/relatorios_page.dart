@@ -16,7 +16,7 @@ class RelatoriosPage extends StatefulWidget {
 
 class _RelatoriosPageState extends State<RelatoriosPage> {
   // Um stream só pra tela inteira — criar um novo a cada build()
-  // re-assinaria o Firestore e piscava os números.
+  // piscava os números.
   final Stream<List<Lancamento>> _lancamentos = LancamentosService.ouvir();
 
   static String _dinheiro(double valor) =>

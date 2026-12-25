@@ -1,10 +1,10 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
+import 'services/conta.dart';
+import 'services/dados.dart';
 
 const String _dashboardUrl = 'https://dashboard-entregas-kappa.vercel.app';
 const String _whatsappSuporteUrl = 'https://wa.me/5585987426218';
@@ -47,14 +47,11 @@ class _CadastroPageState extends State<CadastroPage> {
     var diasTeste = 0;
 
     try {
-      final configDoc = await FirebaseFirestore.instance
-          .collection('configuracoes')
-          .doc('app')
-          .get();
+      final config = await Dados.instance.configuracaoAtual();
 
-      final assinaturaAtiva = configDoc.data()?['assinaturaAtiva'] == true;
+      final assinaturaAtiva = config?['assinaturaAtiva'] == true;
       if (assinaturaAtiva) {
-        diasTeste = (configDoc.data()?['diasTesteGratis'] as num?)?.toInt() ?? 0;
+        diasTeste = (config?['diasTesteGratis'] as num?)?.toInt() ?? 0;
       }
     } catch (_) {
       // Sem conseguir ler a configuração, só não mostra o aviso de teste —
@@ -192,23 +189,12 @@ class _CadastroPageState extends State<CadastroPage> {
     });
 
     try {
-      final credencial = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+      await Conta.cadastrar(
+        nome: nomeController.text.trim(),
+        telefone: telefoneController.text.trim(),
         email: emailController.text.trim(),
-        password: senhaController.text.trim(),
+        senha: senhaController.text.trim(),
       );
-
-      await FirebaseFirestore.instance
-          .collection('motoristas')
-          .doc(credencial.user!.uid)
-          .set({
-        'nome': nomeController.text.trim(),
-        'telefone': telefoneController.text.trim(),
-        'email': emailController.text.trim(),
-        'admin': false,
-        'ativo': true,
-        'valorPacote': 3,
-        'criadoEm': Timestamp.now(),
-      });
 
       if (!mounted) return;
 
@@ -220,17 +206,12 @@ class _CadastroPageState extends State<CadastroPage> {
         context,
         MaterialPageRoute(builder: (_) => const HomePage()),
       );
-    } on FirebaseAuthException catch (e) {
-      setState(() {
-        erro = switch (e.code) {
-          'email-already-in-use' => 'Esse e-mail já está cadastrado.',
-          'invalid-email' => 'E-mail inválido.',
-          'weak-password' => 'Senha muito fraca.',
-          _ => 'Não foi possível cadastrar. Tente novamente.',
-        };
-      });
+    } on ErroDeConta catch (e) {
+      if (mounted) setState(() => erro = e.mensagem);
     } catch (_) {
-      setState(() => erro = 'Não foi possível cadastrar. Tente novamente.');
+      if (mounted) {
+        setState(() => erro = 'Não foi possível cadastrar. Tente novamente.');
+      }
     } finally {
       if (mounted) {
         setState(() => carregando = false);

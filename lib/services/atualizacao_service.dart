@@ -1,9 +1,10 @@
 import 'dart:io';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:dio/dio.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+
+import 'dados.dart';
 
 class AtualizacaoInfo {
   final bool temAtualizacao;
@@ -28,7 +29,7 @@ class AtualizacaoService {
 
   final Dio _dio = Dio();
 
-  // Lê a versão mais recente direto do Firestore (mesmo doc do modo de
+  // Lê a versão mais recente direto do banco (mesma configuração do modo de
   // manutenção), em vez de um endpoint próprio — o admin publica um APK
   // novo em qualquer link público (GitHub Releases, Google Drive, etc.)
   // e cola o link no dashboard, sem precisar de servidor nem OAuth.
@@ -37,12 +38,7 @@ class AtualizacaoService {
       final packageInfo = await PackageInfo.fromPlatform();
       final versaoAtual = packageInfo.version;
 
-      final doc = await FirebaseFirestore.instance
-          .collection('configuracoes')
-          .doc('app')
-          .get();
-
-      final data = doc.data();
+      final data = await Dados.instance.configuracaoAtual();
       if (data == null) return null;
 
       final novaVersao = (data['ultimaVersao'] ?? '').toString().trim();

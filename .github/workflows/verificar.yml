@@ -1,0 +1,40 @@
+name: Verificar
+
+# Confere se o app passa nos testes e se o APK compila. Não publica nada:
+# quem gera a versão dos motoristas é o release-apk.yml, só no main.
+on:
+  push:
+    branches:
+      - "claude/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.7 # a mesma do release-apk.yml
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build apk --release
+
+      - name: Conferir a permissão de internet no APK
+        run: |
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
+          "$AAPT" dump permissions build/app/outputs/flutter-apk/app-release.apk | tee permissoes.txt
+          grep -q android.permission.INTERNET permissoes.txt

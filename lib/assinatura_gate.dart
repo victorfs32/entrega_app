@@ -1,8 +1,8 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import 'assinatura_page.dart';
+import 'services/conta.dart';
+import 'services/dados.dart';
 
 /// Checa se o motorista pode usar as funcionalidades que exigem assinatura
 /// em dia (bipar/registrar entrega) — admin, app com cobrança desligada e
@@ -10,29 +10,20 @@ import 'assinatura_page.dart';
 /// bloqueado, mostra um aviso com atalho pra tela de pagamento e retorna
 /// `false`; quem chamar não deve prosseguir com a ação nesse caso.
 Future<bool> verificarAcessoLiberado(BuildContext context) async {
-  final usuario = FirebaseAuth.instance.currentUser;
-  if (usuario == null) return true;
+  if (Conta.uid == null) return true;
 
   bool testeJaTerminou = false;
 
   try {
-    final configDoc = await FirebaseFirestore.instance
-        .collection('configuracoes')
-        .doc('app')
-        .get();
+    final config = await Dados.instance.configuracaoAtual();
 
-    final assinaturaAtiva = configDoc.data()?['assinaturaAtiva'] == true;
+    final assinaturaAtiva = config?['assinaturaAtiva'] == true;
     if (!assinaturaAtiva) return true;
 
-    final motoristaDoc = await FirebaseFirestore.instance
-        .collection('motoristas')
-        .doc(usuario.uid)
-        .get();
-
-    final dados = motoristaDoc.data();
+    final dados = await Dados.instance.perfilAtual();
     if (dados?['admin'] == true) return true;
 
-    final pagoAte = (dados?['pagoAte'] as Timestamp?)?.toDate();
+    final pagoAte = Dados.data(dados?['pagoAte']);
     final emDia = pagoAte != null && pagoAte.isAfter(DateTime.now());
     if (emDia) return true;
 
@@ -40,8 +31,8 @@ Future<bool> verificarAcessoLiberado(BuildContext context) async {
     // que a cobrança foi ligada — assim quem já estava usando o app antes
     // não ganha um teste "de graça" retroativo só porque o admin acabou de
     // ativar a assinatura.
-    final diasTeste = (configDoc.data()?['diasTesteGratis'] as num?)?.toInt() ?? 0;
-    final criadoEm = (dados?['criadoEm'] as Timestamp?)?.toDate();
+    final diasTeste = (config?['diasTesteGratis'] as num?)?.toInt() ?? 0;
+    final criadoEm = Dados.data(dados?['criadoEm']);
 
     if (diasTeste > 0 && criadoEm != null) {
       final fimDoTeste = criadoEm.add(Duration(days: diasTeste));
@@ -85,15 +76,15 @@ Future<bool> verificarAcessoLiberado(BuildContext context) async {
   );
 
   if (irPagar == true && context.mounted) {
-    final usuarioAtual = FirebaseAuth.instance.currentUser;
+    final uid = Conta.uid;
 
-    if (usuarioAtual != null) {
+    if (uid != null) {
       Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => AssinaturaPage(
-            motoristaId: usuarioAtual.uid,
-            email: usuarioAtual.email,
+            motoristaId: uid,
+            email: Conta.email,
             venceuEm: null,
           ),
         ),

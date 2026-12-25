@@ -1,10 +1,10 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import 'app_theme.dart';
 import 'lancamento_page.dart';
+import 'services/conta.dart';
+import 'services/dados.dart';
 import 'services/lancamentos_service.dart';
 import 'ui/painel_financeiro.dart';
 import 'utils/quinzena.dart' as quinzena;
@@ -20,13 +20,12 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
   final valorController = TextEditingController();
   final observacaoController = TextEditingController();
 
-  // Streams criados uma vez só — um novo a cada build() re-assinaria o
-  // Firestore e piscava a tela.
+  // Streams criados uma vez só — um novo a cada build() piscava a
+  // tela.
   final Stream<List<Lancamento>> _lancamentos = LancamentosService.ouvir();
-  late final Stream<QuerySnapshot> _pagamentos = FirebaseFirestore.instance
-      .collection('pagamentos')
-      .where('motoristaId', isEqualTo: FirebaseAuth.instance.currentUser?.uid)
-      .snapshots();
+  final Stream<List<Map<String, dynamic>>> _pagamentos = Dados.instance.ouvir(
+    'pagamentos',
+  );
   bool salvando = false;
 
   @override
@@ -52,9 +51,6 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
   }
 
   Future<void> _registrarRecebimento() async {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return;
-
     final valorTexto = valorController.text.trim().replaceAll(',', '.');
     final valor = double.tryParse(valorTexto);
 
@@ -68,12 +64,10 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
     setState(() => salvando = true);
 
     try {
-      await FirebaseFirestore.instance.collection('pagamentos').add({
-        'motoristaId': usuario.uid,
+      await Dados.instance.criar('pagamentos', {
         'valor': valor,
         'observacao': observacaoController.text.trim(),
-        'data': Timestamp.now(),
-        'criadoEm': Timestamp.now(),
+        'data': DateTime.now(),
       });
 
       valorController.clear();
@@ -117,7 +111,14 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
 
     if (confirmar != true) return;
 
-    await FirebaseFirestore.instance.collection('pagamentos').doc(id).delete();
+    try {
+      await Dados.instance.apagar('pagamentos', id);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Erro ao apagar: $e')));
+    }
   }
 
   Widget _linhaResumo({
@@ -152,10 +153,9 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
 
   @override
   Widget build(BuildContext context) {
-    final usuario = FirebaseAuth.instance.currentUser;
     final colors = Theme.of(context).colorScheme;
 
-    if (usuario == null) {
+    if (Conta.uid == null) {
       return const Scaffold(body: Center(child: Text('Faça login novamente.')));
     }
 
@@ -178,11 +178,7 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
           final totalEntregas = resumoTotal.totalPacotes;
           final ganhoTotal = resumoTotal.ganho;
 
-          return StreamBuilder<QuerySnapshot>(
-            // Sem orderBy aqui de propósito: combinar isso com o where
-            // de motoristaId exigiria um índice composto no Firestore.
-            // A lista é pequena (recebimentos manuais), então ordena
-            // no cliente mesmo.
+          return StreamBuilder<List<Map<String, dynamic>>>(
             stream: _pagamentos,
             builder: (context, pagamentosSnap) {
               if (pagamentosSnap.connectionState == ConnectionState.waiting &&
@@ -190,16 +186,11 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
                 return const Center(child: CircularProgressIndicator());
               }
 
-              final docs = (pagamentosSnap.data?.docs ?? []).toList()
-                ..sort((a, b) {
-                  final dataA =
-                      (a.data() as Map<String, dynamic>)['data'] as Timestamp?;
-                  final dataB =
-                      (b.data() as Map<String, dynamic>)['data'] as Timestamp?;
-                  return (dataB?.seconds ?? 0).compareTo(dataA?.seconds ?? 0);
-                });
-              final totalRecebido = docs.fold<double>(0, (soma, doc) {
-                final dados = doc.data() as Map<String, dynamic>;
+              final pagamentos = [...?pagamentosSnap.data]
+                ..sort(
+                  (a, b) => '${b['data']}'.compareTo('${a['data']}'),
+                );
+              final totalRecebido = pagamentos.fold<double>(0, (soma, dados) {
                 final valor = dados['valor'];
                 return soma + (valor is num ? valor.toDouble() : 0);
               });
@@ -221,9 +212,8 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
               final entregasQuinzena = resumoQuinzena.totalPacotes;
               final ganhoQuinzena = resumoQuinzena.ganho;
 
-              final recebidoQuinzena = docs.fold<double>(0, (soma, doc) {
-                final dados = doc.data() as Map<String, dynamic>;
-                final dataPagamento = (dados['data'] as Timestamp?)?.toDate();
+              final recebidoQuinzena = pagamentos.fold<double>(0, (soma, dados) {
+                final dataPagamento = Dados.data(dados['data']);
 
                 if (dataPagamento == null ||
                     dataPagamento.isBefore(inicioQuinzena) ||
@@ -437,16 +427,15 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
 
                   const TituloSecao('Recebimentos'),
 
-                  if (docs.isEmpty)
+                  if (pagamentos.isEmpty)
                     const Padding(
                       padding: EdgeInsets.all(12),
                       child: Text('Nenhum recebimento registrado ainda.'),
                     ),
 
-                  ...docs.map((doc) {
-                    final dados = doc.data() as Map<String, dynamic>;
+                  ...pagamentos.map((dados) {
                     final valor = (dados['valor'] as num?)?.toDouble() ?? 0;
-                    final data = (dados['data'] as Timestamp?)?.toDate();
+                    final data = Dados.data(dados['data']);
                     final observacao = (dados['observacao'] ?? '').toString();
 
                     final subtitulo = [
@@ -466,7 +455,9 @@ class _FinanceiroPageState extends State<FinanceiroPage> {
                         subtitle: subtitulo.isEmpty ? null : Text(subtitulo),
                         trailing: IconButton(
                           icon: const Icon(Icons.delete_outline),
-                          onPressed: () => _apagarRecebimento(doc.id),
+                          onPressed: () => _apagarRecebimento(
+                            dados['id'] as String,
+                          ),
                         ),
                       ),
                     );

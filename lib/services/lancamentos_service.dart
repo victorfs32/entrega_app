@@ -1,6 +1,6 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
+
+import 'dados.dart';
 
 /// Lançamento diário feito à mão pelo motorista: quantos pacotes entregou
 /// em cada empresa naquele dia. É a fonte dos números de ganho do app —
@@ -40,9 +40,7 @@ class Lancamento {
   factory Lancamento.fromMap(Map<String, dynamic> dados, {String id = ''}) {
     final diaTexto = (dados['dia'] ?? '').toString();
     final dia =
-        DateTime.tryParse(diaTexto) ??
-        (dados['data'] as Timestamp?)?.toDate() ??
-        DateTime.now();
+        DateTime.tryParse(diaTexto) ?? DateTime.now();
 
     double numero(dynamic valor, double padrao) {
       return valor is num ? valor.toDouble() : padrao;
@@ -113,55 +111,27 @@ class LancamentosService {
 
   /// Todos os lançamentos do motorista logado, do mais recente pro mais
   /// antigo. Poucos por dia, então a lista cresce devagar — dá pra ouvir
-  /// tudo de uma vez sem paginar. Só filtra por motoristaId
-  /// (igualdade simples, sem índice composto) e ordena aqui no cliente.
-  static Stream<List<Lancamento>> ouvir() {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return Stream.value(const []);
-
-    return FirebaseFirestore.instance
-        .collection('lancamentos')
-        .where('motoristaId', isEqualTo: usuario.uid)
-        .snapshots()
-        .map((snap) {
-          final lista = snap.docs
-              .map((doc) => Lancamento.fromMap(doc.data(), id: doc.id))
-              .toList();
-          lista.sort((a, b) => b.dia.compareTo(a.dia));
-          return lista;
-        });
-  }
+  /// tudo de uma vez.
+  static Stream<List<Lancamento>> ouvir() =>
+      Dados.instance.ouvir('lancamentos').map((linhas) {
+        return linhas
+            .map((l) => Lancamento.fromMap(l, id: l['id'] as String))
+            .toList()
+          ..sort((a, b) => b.dia.compareTo(a.dia));
+      });
 
   /// Meta de ganho por quinzena, guardada no perfil do motorista (assim o
   /// dashboard enxerga a mesma meta). `null` quando não foi definida.
-  static Stream<double?> ouvirMeta() {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return Stream.value(null);
-
-    return FirebaseFirestore.instance
-        .collection('motoristas')
-        .doc(usuario.uid)
-        .snapshots()
-        .map((doc) {
-          final meta = (doc.data()?['metaQuinzena'] as num?)?.toDouble();
-          return meta != null && meta > 0 ? meta : null;
-        });
-  }
+  static Stream<double?> ouvirMeta() =>
+      Dados.instance.ouvirPerfil().map((perfil) {
+        final meta = (perfil?['metaQuinzena'] as num?)?.toDouble();
+        return meta != null && meta > 0 ? meta : null;
+      });
 
   /// Define a meta da quinzena; `null` (ou 0) remove.
-  static Future<void> definirMeta(double? meta) {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return Future.value();
-
-    return FirebaseFirestore.instance
-        .collection('motoristas')
-        .doc(usuario.uid)
-        .update({
-          'metaQuinzena': meta != null && meta > 0
-              ? meta
-              : FieldValue.delete(),
-        });
-  }
+  static Future<void> definirMeta(double? meta) => Dados.instance.alterarPerfil(
+    {'metaQuinzena': meta != null && meta > 0 ? meta : null},
+  );
 
   /// Cria um lançamento novo ([id] nulo) ou corrige um existente. Um mesmo
   /// dia pode ter quantos lançamentos o motorista quiser; o ganho do dia é a
@@ -175,35 +145,25 @@ class LancamentosService {
     required double valorImile,
     String? rota,
   }) async {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) throw Exception('Faça login novamente.');
-
-    final diaLimpo = DateTime(dia.year, dia.month, dia.day);
-
-    final colecao = FirebaseFirestore.instance.collection('lancamentos');
     final dados = {
-      'motoristaId': usuario.uid,
-      'dia': chaveDoDia(diaLimpo),
-      'data': Timestamp.fromDate(diaLimpo),
+      'dia': chaveDoDia(dia),
       'anjun': anjun,
       'imile': imile,
       'valorAnjun': valorAnjun,
       'valorImile': valorImile,
       'rota': rota,
-      'atualizadoEm': Timestamp.now(),
     };
 
     if (id == null || id.isEmpty) {
-      await colecao.add(dados);
+      await Dados.instance.criar('lancamentos', dados);
     } else {
-      await colecao.doc(id).set(dados);
+      await Dados.instance.alterar('lancamentos', id, dados);
     }
   }
 
   static Future<void> apagar(String id) async {
-    if (FirebaseAuth.instance.currentUser == null || id.isEmpty) return;
-
-    await FirebaseFirestore.instance.collection('lancamentos').doc(id).delete();
+    if (id.isEmpty) return;
+    await Dados.instance.apagar('lancamentos', id);
   }
 
   /// Soma dos lançamentos cujo dia cai em [inicio]..[fim] (inclusive).
