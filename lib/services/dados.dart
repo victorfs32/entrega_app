@@ -152,10 +152,15 @@ class Dados {
   /// Para tudo e espera a última escrita terminar. O app não precisa (vive
   /// até ser fechado); os testes sim.
   Future<void> fechar() async {
+    await _pararDeOuvir?.call();
+    // Termina o que já estava na fila de escrita antes de recusar novas.
+    Future<void> ultima;
+    do {
+      ultima = _gravacaoArquivo;
+      await ultima;
+    } while (!identical(ultima, _gravacaoArquivo));
     _fechado = true;
     _novaTentativa?.cancel();
-    await _pararDeOuvir?.call();
-    await _gravacaoArquivo;
   }
 
   // ───── Leitura ─────

@@ -85,6 +85,14 @@ class ServidorFalso implements Servidor {
   }
 }
 
+/// Espera acontecer, em vez de um tempo fixo que falha em máquina lenta.
+Future<void> ate(bool Function() condicao) async {
+  final limite = DateTime.now().add(const Duration(seconds: 15));
+  while (!condicao() && DateTime.now().isBefore(limite)) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   late Directory pasta;
   late ServidorFalso servidor;
@@ -106,7 +114,7 @@ void main() {
     final dados = aberto = Dados(
       servidor,
       pasta,
-      esperaConfirmacao: const Duration(milliseconds: 200),
+      esperaConfirmacao: const Duration(seconds: 10),
       intervaloTentativas: const Duration(milliseconds: 50),
     );
     await dados.iniciar();
@@ -145,7 +153,7 @@ void main() {
     expect((await dados.buscar('lancamentos')).single['anjun'], 12);
 
     servidor.semInternet = false;
-    await Future<void>.delayed(const Duration(milliseconds: 150));
+    await ate(() => dados.pendentes.value == 0);
     expect(dados.pendentes.value, 0);
     expect(servidor.t('lancamentos').length, 1);
     expect(servidor.t('lancamentos')[id]!['anjun'], 12);
@@ -254,7 +262,6 @@ void main() {
       await pumpEventQueue();
       expect(vistos.last, 1);
       await escuta.cancel();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
 
       servidor.semInternet = true;
       dados = await abrirApp();
@@ -269,7 +276,7 @@ void main() {
       'atualizado_em': '2026-12-24T10:00:00+00:00',
     };
     await abrirApp();
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await aberto!.fechar();
     servidor.pedidos.clear();
 
     final dados = await abrirApp();
