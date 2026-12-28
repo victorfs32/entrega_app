@@ -1,11 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+
+import 'conta.dart';
+import 'dados.dart';
 
 /// Processa [itens] com no máximo [concorrencia] tarefas rodando ao mesmo
 /// tempo — cada "worker" pega o próximo item disponível assim que termina o
@@ -79,17 +81,20 @@ class SincronizacaoFotosService {
     return temFoto2Local && !foto2JaEnviada;
   }
 
+  /// Anota o motivo da falha na entrega, pro admin ver. Repetir a mesma
+  /// anotação a cada tentativa só encheria a fila à toa.
   Future<void> _marcarErro(
-    DocumentReference<Map<String, dynamic>> entrega,
-    String mensagem,
-  ) async {
-    await entrega
-        .update({
-          'fotoSincronizada': false,
-          'erroSincronizacaoFoto': mensagem,
-          'dataErroSincronizacaoFoto': Timestamp.now(),
-        })
-        .catchError((_) {});
+    Map<String, dynamic> entrega,
+    String mensagem, {
+    String sufixo = '',
+  }) async {
+    if (entrega['fotoErro$sufixo'] == mensagem) return;
+    try {
+      await Dados.instance.alterar('entregas', entrega['id'] as String, {
+        'fotoSincronizada$sufixo': false,
+        'fotoErro$sufixo': mensagem,
+      });
+    } catch (_) {}
   }
 
   /// Comprime uma cópia da foto só para o envio ao servidor. O arquivo
@@ -178,9 +183,9 @@ class SincronizacaoFotosService {
   /// Envia uma foto (a primeira ou a segunda, conforme [sufixo]: '' ou
   /// '2') e grava o resultado nos campos correspondentes da entrega.
   /// Retorna os dados atualizados em caso de sucesso, ou `null` se falhar
-  /// (o erro já fica registrado no próprio documento).
+  /// (o erro já fica registrado na própria entrega).
   Future<Map<String, dynamic>?> _sincronizarUmaFoto({
-    required DocumentReference<Map<String, dynamic>> entrega,
+    required Map<String, dynamic> entrega,
     required String codigo,
     required String motoristaId,
     required String fotoPath,
@@ -196,9 +201,8 @@ class SincronizacaoFotosService {
       final dadosAtualizados = <String, dynamic>{
         'fotoUrl$sufixo': _texto(resultadoUpload['fotoUrl']),
         'fotoSincronizada$sufixo': true,
-        'dataSincronizacaoFoto$sufixo': Timestamp.now(),
-        'erroSincronizacaoFoto$sufixo': FieldValue.delete(),
-        'dataErroSincronizacaoFoto$sufixo': FieldValue.delete(),
+        'fotoSincronizadaEm$sufixo': DateTime.now(),
+        'fotoErro$sufixo': null,
       };
 
       final fileId = _texto(resultadoUpload['fileId']);
@@ -217,16 +221,20 @@ class SincronizacaoFotosService {
         dadosAtualizados['fotoDownloadUrl$sufixo'] = fotoDownloadUrl;
       }
 
-      await entrega.update(dadosAtualizados);
+      await Dados.instance.alterar(
+        'entregas',
+        entrega['id'] as String,
+        dadosAtualizados,
+      );
       return dadosAtualizados;
+    } on SocketException {
+      return null; // Sem internet não é erro da foto: só tenta depois.
+    } on http.ClientException {
+      return null;
+    } on TimeoutException {
+      return null;
     } catch (e) {
-      await entrega
-          .update({
-            'fotoSincronizada$sufixo': false,
-            'erroSincronizacaoFoto$sufixo': e.toString(),
-            'dataErroSincronizacaoFoto$sufixo': Timestamp.now(),
-          })
-          .catchError((_) {});
+      await _marcarErro(entrega, e.toString(), sufixo: sufixo);
       return null;
     }
   }
@@ -240,8 +248,8 @@ class SincronizacaoFotosService {
   }) async {
     if (_emExecucao) return null;
 
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return null;
+    final uid = Conta.uid;
+    if (uid == null) return null;
 
     _emExecucao = true;
 
@@ -249,20 +257,13 @@ class SincronizacaoFotosService {
     var totalErros = 0;
 
     try {
-      final uid = usuario.uid;
+      await Dados.instance.atualizar('entregas');
+      final todas = await Dados.instance.buscar('entregas');
 
-      final snapshot = await FirebaseFirestore.instance
-          .collection('entregas')
-          .where('motoristaId', isEqualTo: uid)
-          .get();
+      final entregas = todas.where((e) => e['entregue'] == true).toList();
 
-      final entregas = snapshot.docs.where((doc) {
-        return doc.data()['entregue'] == true;
-      }).toList();
-
-      final pendentes = entregas.where((doc) {
-        final dados = doc.data();
-        return !_temFotoRemota(dados) || _temPendenciaFoto2(dados);
+      final pendentes = entregas.where((e) {
+        return !_temFotoRemota(e) || _temPendenciaFoto2(e);
       }).toList();
 
       final totalEncontradas = pendentes.length;
@@ -276,13 +277,12 @@ class SincronizacaoFotosService {
       // rede por bastante tempo logo na abertura. Um limite de 3 em vez de
       // mandar todas de uma vez evita sobrecarregar conexões ruins de
       // campo.
-      await _executarEmParalelo(pendentes, concorrencia: 3, (doc) async {
-        final dados = doc.data();
+      await _executarEmParalelo(pendentes, concorrencia: 3, (dados) async {
         final codigo = _texto(dados['codigo']);
 
         if (codigo.isEmpty) {
           await _marcarErro(
-            doc.reference,
+            dados,
             'Entrega sem código para sincronizar',
           );
           totalErros++;
@@ -298,13 +298,13 @@ class SincronizacaoFotosService {
 
           if (fotoPath.isEmpty) {
             await _marcarErro(
-              doc.reference,
+              dados,
               'Entrega sem caminho local da foto',
             );
             teveErro = true;
           } else {
             final resultado = await _sincronizarUmaFoto(
-              entrega: doc.reference,
+              entrega: dados,
               codigo: codigo,
               motoristaId: uid,
               fotoPath: fotoPath,
@@ -321,7 +321,7 @@ class SincronizacaoFotosService {
 
         if (_temPendenciaFoto2(dados)) {
           final resultado2 = await _sincronizarUmaFoto(
-            entrega: doc.reference,
+            entrega: dados,
             codigo: codigo,
             motoristaId: uid,
             fotoPath: _texto(dados['fotoPath2']),

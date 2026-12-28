@@ -32,8 +32,8 @@ final _brl = NumberFormat.currency(locale: 'pt_BR', symbol: r'R$');
 String _dinheiro(double v) => _brl.format(v);
 
 class _ContasDoMesPageState extends State<ContasDoMesPage> {
-  // Streams criados uma vez só (um novo a cada build re-assinaria o
-  // Firestore e piscaria a tela).
+  // Streams criados uma vez só (um novo a cada build piscaria a
+  // tela).
   final Stream<List<ContaMes>> _contas = ContasService.ouvir();
   final Stream<List<Lancamento>> _lancamentos = LancamentosService.ouvir();
 

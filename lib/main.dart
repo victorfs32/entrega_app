@@ -1,10 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'firebase_options.dart';
 import 'scanner_page.dart';
 import 'model/pacote.dart';
 import 'entregas_page.dart';
@@ -14,7 +11,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'services/atualizacao_service.dart';
 import 'services/atualizacao_dialog.dart';
 import 'services/sincronizacao_fotos_service.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'app_theme.dart';
 import 'login_page.dart';
 import 'manutencao_page.dart';
@@ -23,6 +19,9 @@ import 'entrega_em_massa_page.dart';
 import 'financeiro_page.dart';
 import 'lancamento_page.dart';
 import 'relatorios_page.dart';
+import 'services/conta.dart';
+import 'services/dados.dart';
+import 'services/entregas_service.dart';
 import 'services/lancamentos_service.dart';
 import 'ui/painel_financeiro.dart';
 import 'utils/quinzena.dart' as quinzena;
@@ -32,7 +31,7 @@ List<Pacote> listaPacotes = [];
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await Conta.iniciar();
 
   runApp(const MyApp());
 }
@@ -89,20 +88,25 @@ class _MyAppState extends State<MyApp> {
   }
 }
 
-// Checa em tempo real (via snapshots, não um get() único) se o app está
+// Checa em tempo real (não uma vez só) se o app está
 // em modo de manutenção, ANTES até da tela de login — assim dá pra
-// bloquear o acesso de todo mundo direto pelo Firestore, sem precisar
+// bloquear o acesso de todo mundo direto pelo dashboard, sem precisar
 // gerar e reinstalar um novo APK em cada celular.
-class ManutencaoGate extends StatelessWidget {
+class ManutencaoGate extends StatefulWidget {
   const ManutencaoGate({super.key});
 
   @override
+  State<ManutencaoGate> createState() => _ManutencaoGateState();
+}
+
+class _ManutencaoGateState extends State<ManutencaoGate> {
+  final Stream<Map<String, dynamic>?> _configuracao = Dados.instance
+      .ouvirConfiguracao();
+
+  @override
   Widget build(BuildContext context) {
-    return StreamBuilder<DocumentSnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('configuracoes')
-          .doc('app')
-          .snapshots(),
+    return StreamBuilder<Map<String, dynamic>?>(
+      stream: _configuracao,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(
@@ -110,7 +114,7 @@ class ManutencaoGate extends StatelessWidget {
           );
         }
 
-        final dados = snapshot.data?.data() as Map<String, dynamic>?;
+        final dados = snapshot.data;
 
         if (dados?['manutencao'] == true) {
           return ManutencaoPage(mensagem: dados?['mensagemManutencao']);
@@ -134,39 +138,27 @@ class _AuthCheckPageState extends State<AuthCheckPage> {
   String? _mensagemBloqueio;
 
   // Uma sessão já aberta antes do motorista ser bloqueado por um admin
-  // continua válida no Firebase Auth — sem essa checagem, ele reabriria o
-  // app direto na Home e só veria telas vazias (as regras do Firestore
+  // continua válida no celular — sem essa checagem, ele reabriria o
+  // app direto na Home e só veria telas vazias (as regras do banco
   // negam a leitura, mas isso sozinho não é uma boa experiência).
   Future<bool> _verificarAcesso() async {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return false;
+    if (Conta.uid == null) return false;
 
-    try {
-      final motoristaDoc = await FirebaseFirestore.instance
-          .collection('motoristas')
-          .doc(usuario.uid)
-          .get();
+    // Sem internet vem a cópia do celular; as regras do banco continuam
+    // protegendo os dados de qualquer forma.
+    final perfil = await Dados.instance.perfilAtual();
 
-      if (motoristaDoc.data()?['ativo'] == false) {
-        _mensagemBloqueio =
-            'Sua conta está bloqueada. Fale com o administrador.';
-        await FirebaseAuth.instance.signOut();
-        return false;
-      }
-
-      // Não bloqueia o carregamento do app por causa disso — é só um
-      // registro pro admin ver quem realmente usa o app, não algo crítico.
-      unawaited(
-        motoristaDoc.reference.update({'ultimoAcesso': Timestamp.now()}),
-      );
-
-      return true;
-    } catch (_) {
-      // Sem conseguir confirmar o status por um problema de rede, não
-      // bloqueia o motorista aqui — as regras do Firestore continuam
-      // protegendo os dados de qualquer forma.
-      return true;
+    if (perfil?['ativo'] == false) {
+      _mensagemBloqueio = 'Sua conta está bloqueada. Fale com o administrador.';
+      await Conta.sair();
+      return false;
     }
+
+    // Não segura o carregamento do app por causa disso — é só um registro
+    // pro admin ver quem realmente usa o app, não algo crítico.
+    Dados.instance.alterarPerfil({'ultimoAcesso': DateTime.now()}).ignore();
+
+    return true;
   }
 
   @override
@@ -181,7 +173,7 @@ class _AuthCheckPageState extends State<AuthCheckPage> {
         }
 
         if (snapshot.data == true) {
-          return const HomePage();
+          return const PortaAssinatura(child: HomePage());
         }
 
         return LoginPage(mensagemInicial: _mensagemBloqueio);
@@ -198,13 +190,16 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  double valorPacote = 3.0;
   bool carregando = true;
 
-  // Criado uma vez só: um stream novo a cada build() re-assinaria o
-  // Firestore e piscava os números do painel a cada rebuild.
+  // Criado uma vez só: um stream novo a cada build()
+  // piscava os números do painel a cada rebuild.
   final Stream<List<Lancamento>> _lancamentos = LancamentosService.ouvir();
   final Stream<double?> _meta = LancamentosService.ouvirMeta();
+  final Stream<Map<String, dynamic>?> _perfil = Dados.instance.ouvirPerfil();
+  final Stream<Map<String, dynamic>?> _configuracao = Dados.instance
+      .ouvirConfiguracao();
+  late final StreamSubscription<List<Map<String, dynamic>>> _entregas;
 
   Future<void> _editarMeta(double? atual) async {
     final controller = TextEditingController(
@@ -280,14 +275,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _topoUsuario() {
-    return FutureBuilder<DocumentSnapshot>(
-      future: FirebaseFirestore.instance
-          .collection('configuracoes')
-          .doc('app')
-          .get(),
+    return StreamBuilder<Map<String, dynamic>?>(
+      stream: _configuracao,
       builder: (context, configSnapshot) {
-        final configDados =
-            configSnapshot.data?.data() as Map<String, dynamic>?;
+        final configDados = configSnapshot.data;
         final assinaturaAtiva = configDados?['assinaturaAtiva'] == true;
         final diasTeste =
             (configDados?['diasTesteGratis'] as num?)?.toInt() ?? 0;
@@ -298,36 +289,23 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _topoUsuarioConteudo(bool assinaturaAtiva, int diasTeste) {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return const SizedBox.shrink();
-
-    return FutureBuilder<DocumentSnapshot>(
-      future: FirebaseFirestore.instance
-          .collection('motoristas')
-          .doc(usuario.uid)
-          .get(),
+    return StreamBuilder<Map<String, dynamic>?>(
+      stream: _perfil,
       builder: (context, snapshot) {
-        if (!snapshot.hasData) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
           return const SizedBox(
             height: 60,
             child: Center(child: CircularProgressIndicator()),
           );
         }
 
-        final dados = snapshot.data!.data() as Map<String, dynamic>;
+        final dados = snapshot.data ?? const <String, dynamic>{};
 
         final nome = dados['nome'] ?? '';
-        final valor = dados['valorPacote'];
-
-        if (valor is int) {
-          valorPacote = valor.toDouble();
-        } else if (valor is double) {
-          valorPacote = valor;
-        }
         final ehAdmin = dados['admin'] == true;
         final cargo = ehAdmin ? 'Administrador' : 'Motorista';
-        final pagoAte = (dados['pagoAte'] as Timestamp?)?.toDate();
-        final criadoEm = (dados['criadoEm'] as Timestamp?)?.toDate();
+        final pagoAte = Dados.data(dados['pagoAte']);
+        final criadoEm = Dados.data(dados['criadoEm']);
         final colors = Theme.of(context).colorScheme;
 
         return Row(
@@ -445,7 +423,10 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
 
-    _carregarEntregasFirebase();
+    _entregas = Dados.instance.ouvir('entregas').listen((entregas) {
+      listaPacotes = EntregasService.paraPacotes(entregas);
+      if (mounted) setState(() => carregando = false);
+    });
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _verificarAtualizacao();
@@ -453,15 +434,17 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  @override
+  void dispose() {
+    _entregas.cancel();
+    super.dispose();
+  }
+
   // Roda em segundo plano, sem diálogo nem snackbar: envia fotos de
   // entregas feitas offline assim que o motorista abre o app e tem
   // internet, sem precisar entrar no Menu e apertar "Sincronizar".
   Future<void> _sincronizarFotosEmSegundoPlano() async {
-    final resultado = await SincronizacaoFotosService.instance.sincronizar();
-
-    if (!mounted || resultado == null || resultado.totalEnviadas == 0) return;
-
-    await _carregarEntregasFirebase();
+    await SincronizacaoFotosService.instance.sincronizar();
   }
 
   Future<void> _verificarAtualizacao() async {
@@ -477,68 +460,73 @@ class _HomePageState extends State<HomePage> {
     await AtualizacaoDialog.mostrar(context, info);
   }
 
-  Future<void> _carregarEntregasFirebase() async {
-    try {
-      final usuario = FirebaseAuth.instance.currentUser;
-      if (usuario == null) {
-        if (!mounted) return;
-        setState(() => carregando = false);
-        return;
-      }
-      final uid = usuario.uid;
+  Future<void> _atualizar() async {
+    await Dados.instance.enviarFila();
+    await Future.wait([
+      for (final tabela in ['motoristas', 'entregas', 'lancamentos'])
+        Dados.instance.atualizar(tabela),
+    ]);
+  }
 
-      final snapshot = await FirebaseFirestore.instance
-          .collection('entregas')
-          .where('motoristaId', isEqualTo: uid)
-          .orderBy('dataLeitura', descending: true)
-          .get();
-
-      listaPacotes.clear();
-
-      for (final doc in snapshot.docs) {
-        final dados = doc.data();
-        final dataFirebase = dados['dataLeitura'];
-
-        listaPacotes.add(
-          Pacote(
-            codigo: dados['codigo'] ?? '',
-            userId: dados['motoristaId'],
-            transportadora: dados['transportadora'] ?? '',
-            dataLeitura: dataFirebase is Timestamp
-                ? dataFirebase.toDate()
-                : DateTime.now(),
-            nomeRecebedor: dados['recebedor'] ?? '',
-            fotoPath: dados['fotoPath'],
-            fotoUrl: dados['fotoUrl'],
-            fotoViewUrl: dados['fotoViewUrl'],
-            fotoDownloadUrl: dados['fotoDownloadUrl'],
-            fotoPath2: dados['fotoPath2'],
-            fotoUrl2: dados['fotoUrl2'],
-            fotoViewUrl2: dados['fotoViewUrl2'],
-            fotoDownloadUrl2: dados['fotoDownloadUrl2'],
-            lat: (dados['lat'] as num?)?.toDouble(),
-            lng: (dados['lng'] as num?)?.toDouble(),
-            entregue: dados['entregue'] ?? true,
+  Future<void> _verRecusadas() async {
+    final acao = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Registros não aceitos'),
+        content: Text(
+          'O servidor não aceitou alguns registros feitos neste celular. '
+          'Eles continuam guardados aqui.\n\n'
+          'Motivo: ${Dados.instance.motivoRecusa ?? 'não informado'}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'descartar'),
+            child: const Text('Descartar'),
           ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, 'tentar'),
+            child: const Text('Tentar de novo'),
+          ),
+        ],
+      ),
+    );
+
+    if (acao == 'tentar') await Dados.instance.tentarRecusadasDeNovo();
+    if (acao == 'descartar') await Dados.instance.descartarRecusadas();
+  }
+
+  /// Aviso do que ainda não chegou ao servidor. Some quando está tudo em dia.
+  Widget _avisoFila() {
+    final dados = Dados.instance;
+    final cores = context.semanticColors;
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([dados.pendentes, dados.recusadas]),
+      builder: (context, _) {
+        final pendentes = dados.pendentes.value;
+        final recusadas = dados.recusadas.value;
+
+        return Column(
+          children: [
+            if (recusadas > 0)
+              _linhaResumo(
+                icon: Icons.error_outline,
+                texto: '$recusadas registro(s) não aceito(s) pelo servidor',
+                color: cores.danger,
+                onTap: _verRecusadas,
+              ),
+            if (pendentes > 0)
+              _linhaResumo(
+                icon: Icons.cloud_upload_outlined,
+                texto:
+                    '$pendentes registro(s) guardado(s) no celular, '
+                    'esperando internet',
+                color: cores.warning,
+              ),
+          ],
         );
-      }
-
-      if (!mounted) return;
-
-      setState(() {
-        carregando = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-
-      setState(() {
-        carregando = false;
-      });
-
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Erro ao carregar entregas: $e')));
-    }
+      },
+    );
   }
 
   Future<void> _abrirScanner() async {
@@ -551,9 +539,6 @@ class _HomePageState extends State<HomePage> {
     );
 
     if (codigo != null && mounted) {
-      await _carregarEntregasFirebase();
-
-      if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -653,9 +638,6 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
 
     if (quantidade != null && quantidade > 0) {
-      await _carregarEntregasFirebase();
-      if (!mounted) return;
-
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('$quantidade pacote(s) registrados no lote.'),
@@ -834,7 +816,7 @@ class _HomePageState extends State<HomePage> {
 
     return Scaffold(
       body: RefreshIndicator(
-        onRefresh: _carregarEntregasFirebase,
+        onRefresh: _atualizar,
         child: StreamBuilder<List<Lancamento>>(
           stream: _lancamentos,
           builder: (context, snapshot) {
@@ -874,6 +856,8 @@ class _HomePageState extends State<HomePage> {
                   _topoUsuario(),
 
                   const SizedBox(height: 20),
+
+                  _avisoFila(),
 
                   StreamBuilder<double?>(
                     stream: _meta,

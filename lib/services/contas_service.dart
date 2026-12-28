@@ -1,6 +1,6 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
+
+import 'dados.dart';
 
 /// Uma conta a pagar (aluguel, luz, cartão...) ou uma entrada de dinheiro
 /// que não vem das entregas (outra renda, benefício...), dentro de um mês.
@@ -70,8 +70,7 @@ class ContaMes {
     );
   }
 
-  Map<String, dynamic> toMap(String motoristaId) => {
-    'motoristaId': motoristaId,
+  Map<String, dynamic> toMap() => {
     'mes': mes,
     'tipo': tipo,
     'descricao': descricao,
@@ -80,7 +79,6 @@ class ContaMes {
     'dia': dia,
     'fixa': fixa,
     'pago': pago,
-    'atualizadoEm': Timestamp.now(),
   };
 }
 
@@ -114,53 +112,41 @@ class ContasService {
 
   static String chaveDoMes(DateTime data) => _formatoMes.format(data);
 
-  static CollectionReference<Map<String, dynamic>> get _colecao =>
-      FirebaseFirestore.instance.collection('contas');
-
-  /// Todas as contas do motorista logado. Filtra só por motoristaId
-  /// (igualdade simples, sem índice composto); o filtro por mês é feito no
-  /// cliente — a lista cresce umas poucas dezenas por mês.
-  static Stream<List<ContaMes>> ouvir() {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return Stream.value(const []);
-
-    return _colecao
-        .where('motoristaId', isEqualTo: usuario.uid)
-        .snapshots()
-        .map(
-          (snap) => snap.docs
-              .map((doc) => ContaMes.fromMap(doc.data(), id: doc.id))
-              .toList(),
-        );
-  }
+  /// Todas as contas do motorista logado. O filtro por mês é feito na tela —
+  /// a lista cresce umas poucas dezenas por mês.
+  static Stream<List<ContaMes>> ouvir() => Dados.instance
+      .ouvir('contas')
+      .map(
+        (linhas) => linhas
+            .map((l) => ContaMes.fromMap(l, id: l['id'] as String))
+            .toList(),
+      );
 
   /// Cria ([ContaMes.id] vazio) ou atualiza uma conta. Devolve o id.
   static Future<String> salvar(ContaMes conta) async {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) throw Exception('Faça login novamente.');
-
-    final dados = conta.toMap(usuario.uid);
     if (conta.id.isEmpty) {
-      final ref = await _colecao.add(dados);
-      return ref.id;
+      return Dados.instance.criar('contas', conta.toMap());
     }
-    await _colecao.doc(conta.id).set(dados);
+    await Dados.instance.alterar('contas', conta.id, conta.toMap());
     return conta.id;
   }
 
-  static Future<void> marcarPago(String id, bool pago) {
-    return _colecao.doc(id).update({
-      'pago': pago,
-      'atualizadoEm': Timestamp.now(),
-    });
-  }
+  static Future<void> marcarPago(String id, bool pago) =>
+      Dados.instance.alterar('contas', id, {'pago': pago});
 
-  /// Id fixo do valor confirmado de uma quinzena — um por quinzena, então
-  /// confirmar de novo só troca o valor.
-  static String? idQuinzena(String mes, int diaInicio) {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) return null;
-    return '${uid}_quinzena_${mes}_${diaInicio == 1 ? 1 : 2}';
+  /// Id do valor já confirmado de uma quinzena, se houver. Só existe um por
+  /// quinzena: confirmar de novo troca o valor dele.
+  static Future<String> _idQuinzena(String mes, int diaInicio) async {
+    final contas = await Dados.instance.buscar('contas');
+    final conta = contas
+        .where(
+          (c) =>
+              c['tipo'] == 'quinzena' &&
+              c['mes'] == mes &&
+              c['dia'] == diaInicio,
+        )
+        .firstOrNull;
+    return conta?['id'] as String? ?? '';
   }
 
   /// Guarda o valor que o chefe passou para a quinzena que começa em
@@ -170,11 +156,9 @@ class ContasService {
     int diaInicio,
     double valor,
   ) async {
-    final id = idQuinzena(mes, diaInicio);
-    if (id == null) throw Exception('Faça login novamente.');
     await salvar(
       ContaMes(
-        id: id,
+        id: await _idQuinzena(mes, diaInicio),
         mes: mes,
         tipo: 'quinzena',
         descricao: 'Quinzena confirmada',
@@ -187,12 +171,11 @@ class ContasService {
 
   /// Volta a usar o valor calculado pelos lançamentos.
   static Future<void> desfazerQuinzena(String mes, int diaInicio) async {
-    final id = idQuinzena(mes, diaInicio);
-    if (id != null) await apagar(id);
+    await apagar(await _idQuinzena(mes, diaInicio));
   }
 
   static Future<void> apagar(String id) async {
     if (id.isEmpty) return;
-    await _colecao.doc(id).delete();
+    await Dados.instance.apagar('contas', id);
   }
 }

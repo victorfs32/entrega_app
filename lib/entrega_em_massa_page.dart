@@ -1,15 +1,12 @@
 import 'dart:io';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'main.dart';
-import 'model/pacote.dart';
-import 'services/entrega_status_service.dart';
+import 'services/conta.dart';
+import 'services/entregas_service.dart';
 import 'services/localizacao_service.dart';
 import 'utils/codigo_rastreio.dart';
 
@@ -184,7 +181,7 @@ class _EntregaEmMassaPageState extends State<EntregaEmMassaPage> {
     processandoFoto = true;
 
     try {
-      if (await EntregaStatusService.jaEntregue(codigoLido)) {
+      if (await EntregasService.jaEntregue(codigoLido)) {
         await HapticFeedback.heavyImpact();
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -281,116 +278,30 @@ class _EntregaEmMassaPageState extends State<EntregaEmMassaPage> {
     });
   }
 
-  Future<Pacote> _salvarItemDoLote({
-    required _ItemLote item,
-    required User usuario,
-    required Map<String, dynamic>? motorista,
-    required String nomeRecebedor,
-  }) async {
-    final dadosEntrega = {
-      'codigo': item.codigo,
-      'transportadora': item.transportadora,
-      'recebedor': nomeRecebedor,
-      'entregue': true,
-
-      'fotoPath': item.foto.path,
-      'fotoUrl': null,
-      'fotoServerPath': null,
-      'fotoSincronizada': false,
-
-      'lat': lat,
-      'lng': lng,
-
-      'dataEntrega': Timestamp.now(),
-
-      'motoristaId': usuario.uid,
-      'motoristaEmail': usuario.email ?? '',
-      'motoristaNome': motorista?['nome'] ?? '',
-      'motoristaTelefone': motorista?['telefone'] ?? '',
-      'motoristaTransportadora':
-          motorista?['transportadora'] ?? item.transportadora,
-    };
-
-    // Filtra também por motoristaId: sem isso, a busca tenta enxergar
-    // entregas de qualquer dono, e a regra do Firestore recusa a consulta
-    // inteira pra quem não é admin (ela não consegue provar que só
-    // voltariam documentos que esse motorista pode ler).
-    final consulta = await FirebaseFirestore.instance
-        .collection('entregas')
-        .where('codigo', isEqualTo: item.codigo)
-        .where('motoristaId', isEqualTo: usuario.uid)
-        .limit(1)
-        .get();
-
-    if (consulta.docs.isNotEmpty) {
-      await consulta.docs.first.reference.update(dadosEntrega);
-    } else {
-      await FirebaseFirestore.instance.collection('entregas').add({
-        ...dadosEntrega,
-        'dataLeitura': Timestamp.now(),
-      });
-    }
-
-    return Pacote(
-      codigo: item.codigo,
-      transportadora: item.transportadora,
-      dataLeitura: DateTime.now(),
-      nomeRecebedor: nomeRecebedor,
-      fotoPath: item.foto.path,
-      lat: lat,
-      lng: lng,
-      entregue: true,
-    );
-  }
-
   Future<void> _salvarLote() async {
     setState(() => salvando = true);
 
     try {
-      final usuario = FirebaseAuth.instance.currentUser;
-
-      if (usuario == null) {
+      if (Conta.uid == null) {
         throw Exception('Usuário não autenticado. Faça login novamente.');
       }
 
       final nomeRecebedor = nomeController.text.trim();
 
-      final motoristaDoc = await FirebaseFirestore.instance
-          .collection('motoristas')
-          .doc(usuario.uid)
-          .get();
-
-      final motorista = motoristaDoc.data();
-
-      // Um pacote por vez, esperando cada consulta+escrita terminar antes de
-      // ir pro próximo, deixava "Salvando lote..." parado por muito tempo em
-      // lotes grandes (cada item é uma query + um write, sequenciais). Como
-      // cada item tem um código único dentro do lote (garantido por
-      // codigosNoLote ao bipar), não há dependência entre eles — rodar em
-      // paralelo é seguro e corta o tempo total de N vezes o round-trip de
-      // rede pra só um.
-      final pacotesAtualizados = await Future.wait(
+      // Em paralelo: cada item tem um código único dentro do lote (garantido
+      // por codigosNoLote ao bipar), então um não depende do outro.
+      await Future.wait(
         itens.map(
-          (item) => _salvarItemDoLote(
-            item: item,
-            usuario: usuario,
-            motorista: motorista,
-            nomeRecebedor: nomeRecebedor,
+          (item) => EntregasService.registrar(
+            codigo: item.codigo,
+            transportadora: item.transportadora,
+            recebedor: nomeRecebedor,
+            fotoPath: item.foto.path,
+            lat: lat,
+            lng: lng,
           ),
         ),
       );
-
-      for (final pacoteAtualizado in pacotesAtualizados) {
-        final index = listaPacotes.indexWhere(
-          (p) => p.codigo == pacoteAtualizado.codigo,
-        );
-
-        if (index >= 0) {
-          listaPacotes[index] = pacoteAtualizado;
-        } else {
-          listaPacotes.add(pacoteAtualizado);
-        }
-      }
 
       if (!mounted) return;
       Navigator.pop(context, itens.length);

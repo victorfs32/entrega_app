@@ -1,105 +1,129 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'assinatura_page.dart';
+import 'services/conta.dart';
+import 'services/dados.dart';
 
-/// Checa se o motorista pode usar as funcionalidades que exigem assinatura
-/// em dia (bipar/registrar entrega) — admin, app com cobrança desligada e
-/// quem ainda está no período de teste grátis sempre liberam. Se estiver
-/// bloqueado, mostra um aviso com atalho pra tela de pagamento e retorna
-/// `false`; quem chamar não deve prosseguir com a ação nesse caso.
-Future<bool> verificarAcessoLiberado(BuildContext context) async {
-  final usuario = FirebaseAuth.instance.currentUser;
-  if (usuario == null) return true;
+/// Pode usar o app? Com a cobrança ligada, só quem tem Pix confirmado pelo
+/// Mercado Pago em dia (ou ainda está no teste grátis, se o admin configurou
+/// algum). O admin e o app com a cobrança desligada sempre liberam.
+///
+/// Quem grava [perfil] 'pagoAte' é o servidor, e o banco não deixa o
+/// motorista mudar esse campo.
+bool acessoLiberado(
+  Map<String, dynamic>? configuracao,
+  Map<String, dynamic>? perfil,
+  DateTime agora,
+) {
+  if (configuracao?['assinaturaAtiva'] != true) return true;
+  if (perfil?['admin'] == true) return true;
 
-  bool testeJaTerminou = false;
+  final pagoAte = Dados.data(perfil?['pagoAte']);
+  if (pagoAte != null && pagoAte.isAfter(agora)) return true;
 
-  try {
-    final configDoc = await FirebaseFirestore.instance
-        .collection('configuracoes')
-        .doc('app')
-        .get();
+  final diasTeste = (configuracao?['diasTesteGratis'] as num?)?.toInt() ?? 0;
+  final criadoEm = Dados.data(perfil?['criadoEm']);
+  return diasTeste > 0 &&
+      criadoEm != null &&
+      agora.isBefore(criadoEm.add(Duration(days: diasTeste)));
+}
 
-    final assinaturaAtiva = configDoc.data()?['assinaturaAtiva'] == true;
-    if (!assinaturaAtiva) return true;
+/// Fica na entrada do app: mostra a tela de pagamento no lugar do app
+/// enquanto a assinatura não estiver em dia, e libera sozinha quando o
+/// pagamento é confirmado.
+class PortaAssinatura extends StatefulWidget {
+  final Widget child;
+  const PortaAssinatura({super.key, required this.child});
 
-    final motoristaDoc = await FirebaseFirestore.instance
-        .collection('motoristas')
-        .doc(usuario.uid)
-        .get();
+  @override
+  State<PortaAssinatura> createState() => _PortaAssinaturaState();
+}
 
-    final dados = motoristaDoc.data();
-    if (dados?['admin'] == true) return true;
+class _PortaAssinaturaState extends State<PortaAssinatura>
+    with WidgetsBindingObserver {
+  final _configuracao = Dados.instance.ouvirConfiguracao();
+  final _perfil = Dados.instance.ouvirPerfil();
+  Timer? _relogio;
 
-    final pagoAte = (dados?['pagoAte'] as Timestamp?)?.toDate();
-    final emDia = pagoAte != null && pagoAte.isAfter(DateTime.now());
-    if (emDia) return true;
-
-    // Teste grátis: conta a partir do cadastro do motorista, não da data
-    // que a cobrança foi ligada — assim quem já estava usando o app antes
-    // não ganha um teste "de graça" retroativo só porque o admin acabou de
-    // ativar a assinatura.
-    final diasTeste = (configDoc.data()?['diasTesteGratis'] as num?)?.toInt() ?? 0;
-    final criadoEm = (dados?['criadoEm'] as Timestamp?)?.toDate();
-
-    if (diasTeste > 0 && criadoEm != null) {
-      final fimDoTeste = criadoEm.add(Duration(days: diasTeste));
-      if (DateTime.now().isBefore(fimDoTeste)) return true;
-      testeJaTerminou = true;
-    }
-  } catch (_) {
-    // Sem conseguir confirmar por um problema de rede, não bloqueia —
-    // igual ao resto do app, prefere deixar passar a travar o motorista
-    // por uma falha momentânea de conexão.
-    return true;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // Pega o vencimento com o app aberto.
+    _relogio = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
   }
+
+  @override
+  void dispose() {
+    _relogio?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    unawaited(Dados.instance.atualizar('configuracoes'));
+    unawaited(Dados.instance.atualizar('motoristas'));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<Map<String, dynamic>?>(
+      stream: _configuracao,
+      builder: (context, config) => StreamBuilder<Map<String, dynamic>?>(
+        stream: _perfil,
+        builder: (context, perfil) {
+          if (config.connectionState == ConnectionState.waiting ||
+              perfil.connectionState == ConnectionState.waiting) {
+            return const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            );
+          }
+
+          final uid = Conta.uid;
+          if (uid == null ||
+              acessoLiberado(config.data, perfil.data, DateTime.now())) {
+            return widget.child;
+          }
+
+          return AssinaturaPage(
+            motoristaId: uid,
+            email: Conta.email,
+            venceuEm: Dados.data(perfil.data?['pagoAte']),
+            naEntrada: true,
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Mesma checagem na hora de bipar ou registrar, pra quem já estava com o
+/// app aberto quando venceu. Devolve `false` se estiver bloqueado.
+Future<bool> verificarAcessoLiberado(BuildContext context) async {
+  final uid = Conta.uid;
+  if (uid == null) return true;
+
+  final configuracao = await Dados.instance.configuracaoAtual();
+  final perfil = await Dados.instance.perfilAtual();
+  if (acessoLiberado(configuracao, perfil, DateTime.now())) return true;
 
   if (!context.mounted) return false;
 
-  final irPagar = await showDialog<bool>(
-    context: context,
-    builder: (dialogContext) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      title: const Text('Assinatura necessária'),
-      content: Text(
-        testeJaTerminou
-            ? 'Seu período de teste grátis acabou. Pra continuar bipando e '
-                'registrando entregas, ative sua assinatura semanal. Você '
-                'ainda pode ver a tela inicial normalmente.'
-            : 'Pra bipar e registrar entregas, sua assinatura semanal '
-                'precisa estar em dia. Você ainda pode ver a tela inicial '
-                'normalmente.',
+  final pagou = await Navigator.push<bool>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => AssinaturaPage(
+        motoristaId: uid,
+        email: Conta.email,
+        venceuEm: Dados.data(perfil?['pagoAte']),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialogContext, false),
-          child: const Text('Depois'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(dialogContext, true),
-          child: const Text('Pagar agora'),
-        ),
-      ],
     ),
   );
-
-  if (irPagar == true && context.mounted) {
-    final usuarioAtual = FirebaseAuth.instance.currentUser;
-
-    if (usuarioAtual != null) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => AssinaturaPage(
-            motoristaId: usuarioAtual.uid,
-            email: usuarioAtual.email,
-            venceuEm: null,
-          ),
-        ),
-      );
-    }
-  }
-
-  return false;
+  return pagou == true;
 }

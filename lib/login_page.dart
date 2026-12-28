@@ -1,8 +1,9 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'assinatura_gate.dart';
 import 'cadastro_page.dart';
 import 'main.dart';
+import 'services/conta.dart';
+import 'services/dados.dart';
 
 class LoginPage extends StatefulWidget {
   final String? mensagemInicial;
@@ -33,18 +34,15 @@ class _LoginPageState extends State<LoginPage> {
     });
 
     try {
-      final credencial = await FirebaseAuth.instance.signInWithEmailAndPassword(
-        email: emailController.text.trim(),
-        password: senhaController.text.trim(),
+      await Conta.entrar(
+        emailController.text.trim(),
+        senhaController.text.trim(),
       );
 
-      final motoristaDoc = await FirebaseFirestore.instance
-          .collection('motoristas')
-          .doc(credencial.user!.uid)
-          .get();
+      final perfil = await Dados.instance.perfilAtual();
 
-      if (motoristaDoc.data()?['ativo'] == false) {
-        await FirebaseAuth.instance.signOut();
+      if (perfil?['ativo'] == false) {
+        await Conta.sair();
 
         if (!mounted) return;
 
@@ -59,12 +57,14 @@ class _LoginPageState extends State<LoginPage> {
 
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (_) => const HomePage()),
+        MaterialPageRoute(builder: (_) => const PortaAssinatura(child: HomePage())),
       );
-    } catch (e) {
-      setState(() {
-        erro = 'E-mail ou senha incorretos.';
-      });
+    } on ErroDeConta catch (e) {
+      if (mounted) setState(() => erro = e.mensagem);
+    } catch (_) {
+      if (mounted) {
+        setState(() => erro = 'Não foi possível entrar. Tente novamente.');
+      }
     } finally {
       if (mounted) {
         setState(() {

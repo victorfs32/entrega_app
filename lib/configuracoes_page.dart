@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'main.dart';
+import 'services/dados.dart';
 
 class ConfiguracoesPage extends StatefulWidget {
   const ConfiguracoesPage({super.key});
@@ -13,21 +12,13 @@ class ConfiguracoesPage extends StatefulWidget {
 }
 
 class _ConfiguracoesPageState extends State<ConfiguracoesPage> {
-  late Future<DocumentSnapshot<Map<String, dynamic>>> _motoristaFuture;
+  final Stream<Map<String, dynamic>?> _perfil = Dados.instance.ouvirPerfil();
   late Future<PackageInfo> _packageInfoFuture;
 
   @override
   void initState() {
     super.initState();
-    _motoristaFuture = _carregarMotorista();
     _packageInfoFuture = PackageInfo.fromPlatform();
-  }
-
-  Future<DocumentSnapshot<Map<String, dynamic>>> _carregarMotorista() {
-    return FirebaseFirestore.instance
-        .collection('motoristas')
-        .doc(FirebaseAuth.instance.currentUser?.uid)
-        .get();
   }
 
   Future<void> _editarValorPacote(double valorAtual) async {
@@ -97,20 +88,10 @@ class _ConfiguracoesPageState extends State<ConfiguracoesPage> {
 
     if (novoValor == null) return;
 
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return;
-
     try {
-      await FirebaseFirestore.instance
-          .collection('motoristas')
-          .doc(usuario.uid)
-          .update({'valorPacote': novoValor});
+      await Dados.instance.alterarPerfil({'valorPacote': novoValor});
 
       if (!mounted) return;
-
-      setState(() {
-        _motoristaFuture = _carregarMotorista();
-      });
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Valor por pacote atualizado.')),
@@ -153,21 +134,11 @@ class _ConfiguracoesPageState extends State<ConfiguracoesPage> {
 
             const SizedBox(height: 10),
 
-            FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-              future: _motoristaFuture,
+            StreamBuilder<Map<String, dynamic>?>(
+              stream: _perfil,
               builder: (context, snapshot) {
-                double valorPacote = 3.0;
-
-                if (snapshot.hasData && snapshot.data!.exists) {
-                  final dados = snapshot.data!.data();
-                  final valor = dados?['valorPacote'];
-
-                  if (valor is int) {
-                    valorPacote = valor.toDouble();
-                  } else if (valor is double) {
-                    valorPacote = valor;
-                  }
-                }
+                final valorPacote =
+                    (snapshot.data?['valorPacote'] as num?)?.toDouble() ?? 3.0;
 
                 return Card(
                   child: ListTile(

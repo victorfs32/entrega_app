@@ -1,11 +1,10 @@
 import 'dart:async';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
+import 'services/dados.dart';
 import 'services/lancamentos_service.dart';
 import 'ui/painel_financeiro.dart';
 
@@ -86,16 +85,8 @@ class _LancamentoPageState extends State<LancamentoPage> {
       valor.toStringAsFixed(2).replaceAll('.', ',');
 
   Future<void> _carregarValoresDoPerfil() async {
-    final usuario = FirebaseAuth.instance.currentUser;
-    if (usuario == null) return;
-
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('motoristas')
-          .doc(usuario.uid)
-          .get();
-
-      final dados = doc.data();
+      final dados = (await Dados.instance.buscar('motoristas')).firstOrNull;
       final base = (dados?['valorPacote'] as num?)?.toDouble() ?? 3.0;
 
       _valorAnjunPerfil = (dados?['valorAnjun'] as num?)?.toDouble() ?? base;
@@ -209,17 +200,14 @@ class _LancamentoPageState extends State<LancamentoPage> {
       // Guarda os valores no perfil pra já virem preenchidos nos próximos
       // lançamentos. Se isso falhar, o lançamento em si já foi salvo.
       if (valorAnjun != _valorAnjunPerfil || valorImile != _valorImilePerfil) {
-        final usuario = FirebaseAuth.instance.currentUser;
-        if (usuario != null) {
-          try {
-            await FirebaseFirestore.instance
-                .collection('motoristas')
-                .doc(usuario.uid)
-                .update({'valorAnjun': valorAnjun, 'valorImile': valorImile});
-            _valorAnjunPerfil = valorAnjun;
-            _valorImilePerfil = valorImile;
-          } catch (_) {}
-        }
+        try {
+          await Dados.instance.alterarPerfil({
+            'valorAnjun': valorAnjun,
+            'valorImile': valorImile,
+          });
+          _valorAnjunPerfil = valorAnjun;
+          _valorImilePerfil = valorImile;
+        } catch (_) {}
       }
 
       if (!mounted) return;

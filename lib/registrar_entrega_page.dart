@@ -1,13 +1,11 @@
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import 'camera_entrega_page.dart';
-import 'main.dart';
-import 'model/pacote.dart';
+import 'services/conta.dart';
+import 'services/entregas_service.dart';
 import 'services/localizacao_service.dart';
 import 'utils/codigo_rastreio.dart';
 
@@ -134,9 +132,7 @@ class _RegistrarEntregaPageState extends State<RegistrarEntregaPage> {
     });
 
     try {
-      final usuario = FirebaseAuth.instance.currentUser;
-
-      if (usuario == null) {
+      if (Conta.uid == null) {
         if (!mounted) return;
 
         setState(() {
@@ -153,83 +149,15 @@ class _RegistrarEntregaPageState extends State<RegistrarEntregaPage> {
         return;
       }
 
-      final motoristaDoc = await FirebaseFirestore.instance
-          .collection('motoristas')
-          .doc(usuario.uid)
-          .get();
-
-      final motorista = motoristaDoc.data();
-
-      // Filtra também por motoristaId: sem isso, a busca tenta enxergar
-      // entregas de qualquer dono, e a regra do Firestore recusa a
-      // consulta inteira pra quem não é admin (ela não consegue provar
-      // que só voltariam documentos que esse motorista pode ler).
-      final consulta = await FirebaseFirestore.instance
-          .collection('entregas')
-          .where('codigo', isEqualTo: widget.codigo)
-          .where('motoristaId', isEqualTo: usuario.uid)
-          .limit(1)
-          .get();
-
-      final dadosEntrega = {
-        'codigo': widget.codigo,
-        'transportadora': transportadora,
-        'recebedor': nomeRecebedor,
-        'entregue': true,
-
-        'fotoPath': foto!.path,
-        'fotoUrl': null,
-        'fotoServerPath': null,
-        'fotoSincronizada': false,
-
-        if (foto2 != null) ...{
-          'fotoPath2': foto2!.path,
-          'fotoUrl2': null,
-          'fotoServerPath2': null,
-          'fotoSincronizada2': false,
-        },
-
-        'lat': lat,
-        'lng': lng,
-
-        'dataEntrega': Timestamp.now(),
-
-        'motoristaId': usuario.uid,
-        'motoristaEmail': usuario.email ?? '',
-        'motoristaNome': motorista?['nome'] ?? '',
-        'motoristaTelefone': motorista?['telefone'] ?? '',
-        'motoristaTransportadora':
-            motorista?['transportadora'] ?? widget.transportadora,
-      };
-
-      if (consulta.docs.isNotEmpty) {
-        await consulta.docs.first.reference.update(dadosEntrega);
-      } else {
-        await FirebaseFirestore.instance.collection('entregas').add({
-          ...dadosEntrega,
-          'dataLeitura': Timestamp.now(),
-        });
-      }
-
-      final index = listaPacotes.indexWhere((p) => p.codigo == widget.codigo);
-
-      final pacoteAtualizado = Pacote(
+      await EntregasService.registrar(
         codigo: widget.codigo,
         transportadora: transportadora,
-        dataLeitura: DateTime.now(),
-        nomeRecebedor: nomeRecebedor,
+        recebedor: nomeRecebedor,
         fotoPath: foto!.path,
         fotoPath2: foto2?.path,
         lat: lat,
         lng: lng,
-        entregue: true,
       );
-
-      if (index >= 0) {
-        listaPacotes[index] = pacoteAtualizado;
-      } else {
-        listaPacotes.add(pacoteAtualizado);
-      }
 
       if (!mounted) return;
 

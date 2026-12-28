@@ -1,26 +1,13 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'login_page.dart';
+import 'services/conta.dart';
+import 'services/dados.dart';
 
 class PerfilPage extends StatelessWidget {
   const PerfilPage({super.key});
 
-  Future<Map<String, dynamic>?> _buscarMotorista() async {
-    final usuario = FirebaseAuth.instance.currentUser;
-
-    if (usuario == null) return null;
-
-    final doc = await FirebaseFirestore.instance
-        .collection('motoristas')
-        .doc(usuario.uid)
-        .get();
-
-    return doc.data();
-  }
-
   Future<void> _sair(BuildContext context) async {
-    await FirebaseAuth.instance.signOut();
+    await Conta.sair();
 
     if (!context.mounted) return;
 
@@ -33,15 +20,13 @@ class PerfilPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final usuario = FirebaseAuth.instance.currentUser;
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('Meu Perfil'),
         centerTitle: true,
       ),
       body: FutureBuilder<Map<String, dynamic>?>(
-        future: _buscarMotorista(),
+        future: Dados.instance.perfilAtual(),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
@@ -91,7 +76,7 @@ class PerfilPage extends StatelessWidget {
                         leading: const Icon(Icons.email),
                         title: const Text('E-mail'),
                         subtitle: Text(
-                          motorista?['email'] ?? usuario?.email ?? 'Não informado',
+                          motorista?['email'] ?? Conta.email ?? 'Não informado',
                         ),
                       ),
                       const Divider(height: 1),
