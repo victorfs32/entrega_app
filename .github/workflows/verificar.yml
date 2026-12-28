@@ -31,25 +31,37 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+
+      # A mesma chave do release-apk.yml: assim o APK instala por cima do que
+      # os motoristas já têm.
+      - name: Configurar assinatura de release
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_PROPERTIES: ${{ secrets.ANDROID_KEY_PROPERTIES }}
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+          echo "$ANDROID_KEY_PROPERTIES" > android/key.properties
+
       - run: flutter build apk --release
 
-      - name: Conferir a permissão de internet no APK
+      - name: Conferir o APK (internet e assinatura)
         run: |
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
           "$AAPT" dump permissions build/app/outputs/flutter-apk/app-release.apk | tee permissoes.txt
           grep -q android.permission.INTERNET permissoes.txt
-
-      # Só pra celulares de 64 bits, pra baixar mais rápido.
-      - name: Gerar o app de teste
+          # A assinatura tem que ser igual à da versão que está em uso.
+          gh release download 1.0.45 -p app-release.apk -O atual.apk
+          SIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
+          digital() { "$SIGNER" verify --print-certs "$1" | grep "SHA-256" | grep certificate | head -1 | awk '{print $NF}'; }
+          A=$(digital atual.apk); N=$(digital build/app/outputs/flutter-apk/app-release.apk)
+          echo "assinatura em uso: $A"; echo "assinatura nova:   $N"
+          test -n "$A" && test "$A" = "$N"
         env:
-          ORG_GRADLE_PROJECT_teste: sim
-        run: |
-          flutter build apk --release --split-per-abi --target-platform android-arm64
-          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
-          "$AAPT" dump badging build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -E "^package|^application-label:"
+          GH_TOKEN: ${{ github.token }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: baixa-facil-teste
-          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          name: app-release
+          path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 14

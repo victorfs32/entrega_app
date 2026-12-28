@@ -32,13 +32,6 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-
-        // ORG_GRADLE_PROJECT_teste=sim: app separado, que instala ao lado do
-        // oficial sem substituir (ver verificar.yml).
-        val teste = project.hasProperty("teste")
-        if (teste) applicationIdSuffix = ".teste"
-        manifestPlaceholders["nomeDoApp"] =
-            if (teste) "Baixa Fácil Teste" else "Baixa Fácil"
     }
 
     signingConfigs {

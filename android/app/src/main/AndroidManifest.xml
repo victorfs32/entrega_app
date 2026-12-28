@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
-        android:label="${nomeDoApp}"
+        android:label="Baixa Fácil"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_baixa_facil"
         android:hardwareAccelerated="true">
