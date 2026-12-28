@@ -38,3 +38,18 @@ jobs:
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
           "$AAPT" dump permissions build/app/outputs/flutter-apk/app-release.apk | tee permissoes.txt
           grep -q android.permission.INTERNET permissoes.txt
+
+      # Só pra celulares de 64 bits, pra baixar mais rápido.
+      - name: Gerar o app de teste
+        env:
+          ORG_GRADLE_PROJECT_teste: sim
+        run: |
+          flutter build apk --release --split-per-abi --target-platform android-arm64
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
+          "$AAPT" dump badging build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -E "^package|^application-label:"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: baixa-facil-teste
+          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          retention-days: 14
