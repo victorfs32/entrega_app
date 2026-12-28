@@ -147,6 +147,17 @@ class Dados {
     unawaited(enviarFila());
   }
 
+  bool _fechado = false;
+
+  /// Para tudo e espera a última escrita terminar. O app não precisa (vive
+  /// até ser fechado); os testes sim.
+  Future<void> fechar() async {
+    _fechado = true;
+    _novaTentativa?.cancel();
+    await _pararDeOuvir?.call();
+    await _gravacaoArquivo;
+  }
+
   // ───── Leitura ─────
 
   /// Lista completa agora (se já houver cópia) e a cada mudança.
@@ -383,6 +394,7 @@ class Dados {
   /// Envia a fila na ordem em que foi feita. Para na primeira falha de
   /// conexão, pra não gravar fora de ordem, e tenta de novo depois.
   Future<void> enviarFila() async {
+    if (_fechado) return;
     if (_enviando) return _fimDoEnvio!.future;
     _enviando = true;
     final fim = _fimDoEnvio = Completer<void>();
@@ -413,7 +425,7 @@ class Dados {
       }
     } catch (e) {
       debugPrint('Fila esperando conexão: $e');
-      _novaTentativa = Timer(intervaloTentativas, enviarFila);
+      if (!_fechado) _novaTentativa = Timer(intervaloTentativas, enviarFila);
     } finally {
       _enviando = false;
       fim.complete();
@@ -489,6 +501,7 @@ class Dados {
   /// meio, o arquivo anterior continua inteiro. Um por vez, em ordem.
   Future<void> _escrever(String nome, Object Function() conteudo) {
     final proxima = _gravacaoArquivo.then((_) async {
+      if (_fechado) return;
       final novo = File('${_arquivo(nome).path}.novo');
       await novo.writeAsString(jsonEncode(conteudo()), flush: true);
       await novo.rename(_arquivo(nome).path);

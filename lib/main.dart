@@ -173,7 +173,7 @@ class _AuthCheckPageState extends State<AuthCheckPage> {
         }
 
         if (snapshot.data == true) {
-          return const HomePage();
+          return const PortaAssinatura(child: HomePage());
         }
 
         return LoginPage(mensagemInicial: _mensagemBloqueio);

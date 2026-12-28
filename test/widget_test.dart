@@ -7,9 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:entrega_app/login_page.dart';
 
 void main() {
-  testWidgets('LoginPage renders its main fields', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('LoginPage renders its main fields', (WidgetTester tester) async {
     await tester.pumpWidget(const MaterialApp(home: LoginPage()));
 
     expect(find.byType(LoginPage), findsOneWidget);

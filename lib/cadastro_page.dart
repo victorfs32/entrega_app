@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'assinatura_gate.dart';
 import 'main.dart';
 import 'services/conta.dart';
 import 'services/dados.dart';
@@ -204,7 +205,7 @@ class _CadastroPageState extends State<CadastroPage> {
 
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (_) => const HomePage()),
+        MaterialPageRoute(builder: (_) => const PortaAssinatura(child: HomePage())),
       );
     } on ErroDeConta catch (e) {
       if (mounted) setState(() => erro = e.mensagem);

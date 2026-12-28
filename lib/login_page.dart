@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'assinatura_gate.dart';
 import 'cadastro_page.dart';
 import 'main.dart';
 import 'services/conta.dart';
@@ -56,7 +57,7 @@ class _LoginPageState extends State<LoginPage> {
 
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (_) => const HomePage()),
+        MaterialPageRoute(builder: (_) => const PortaAssinatura(child: HomePage())),
       );
     } on ErroDeConta catch (e) {
       if (mounted) setState(() => erro = e.mensagem);

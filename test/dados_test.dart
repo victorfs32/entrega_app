@@ -88,15 +88,22 @@ class ServidorFalso implements Servidor {
 void main() {
   late Directory pasta;
   late ServidorFalso servidor;
+  Dados? aberto;
 
   setUp(() async {
     pasta = await Directory.systemTemp.createTemp('dados_test');
     servidor = ServidorFalso();
   });
-  tearDown(() => pasta.delete(recursive: true));
+  tearDown(() async {
+    await aberto?.fechar();
+    aberto = null;
+    await pasta.delete(recursive: true);
+  });
 
+  /// Fecha o app, se estava aberto, e abre de novo.
   Future<Dados> abrirApp({String? uid = 'ana'}) async {
-    final dados = Dados(
+    await aberto?.fechar();
+    final dados = aberto = Dados(
       servidor,
       pasta,
       esperaConfirmacao: const Duration(milliseconds: 200),
